@@ -42,14 +42,23 @@ if (Test-Path $avastCert) {
 }
 python -m pip install --upgrade pip
 python -m pip install -r (Join-Path $ScriptDir "requirements.txt")
+if ($LASTEXITCODE -ne 0) {
+    throw "Python dependency installation failed (exit code $LASTEXITCODE)."
+}
 
 if (-not $SkipPawnIO) {
     Write-Host "== Installing PawnIO kernel driver =="
     $pawnioUrl = "https://github.com/namazso/PawnIO.Setup/releases/latest/download/PawnIO_setup.exe"
     $pawnioInstaller = Join-Path $env:TEMP "PawnIO_setup.exe"
     Invoke-WebRequest -Uri $pawnioUrl -OutFile $pawnioInstaller
-    Start-Process -FilePath $pawnioInstaller -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+    $pawnioSetup = Start-Process -FilePath $pawnioInstaller -ArgumentList "-install", "-silent" -Wait -PassThru
     Remove-Item $pawnioInstaller -ErrorAction SilentlyContinue
+    if ($pawnioSetup.ExitCode -eq 3010) {
+        Write-Warning "Restart Windows to finish installing PawnIO."
+    }
+    elseif ($pawnioSetup.ExitCode -ne 0) {
+        throw "PawnIO installation failed (exit code $($pawnioSetup.ExitCode))."
+    }
 }
 else {
     Write-Host "Skipping PawnIO install (-SkipPawnIO)"
@@ -88,8 +97,11 @@ $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interac
 $settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -StartWhenAvailable -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 0)
 
-Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings | Out-Null
+$existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+if ($existingTask.State -eq "Running") {
+    Stop-ScheduledTask -InputObject $existingTask
+}
+Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
 Write-Host "== Starting task now =="
 Start-ScheduledTask -TaskName $TaskName
